@@ -159,13 +159,16 @@ class ShellyHandler(object):
 		return True
 
 	# For handlers that can be used for multiple RPC components, this function checks which of the
-	# RPC components are supported by the device and removes unsupported ones from the list.
+	# RPC components are supported by the device and keeps only those.
+	# It builds a new list: the original belongs to the class, so the handlers of all devices share it.
 	async def _check_rpc_type_supported(self):
 		if isinstance(self._rpc_device_type, list):
+			supported = []
 			for rpc in self._rpc_device_type:
 				resp = await self.rpc_call('GetStatus', {"id": self._channel_id}, rpc_device_types=rpc)
-				if resp is None:
-					self._rpc_device_type.remove(rpc)
+				if resp is not None:
+					supported.append(rpc)
+			self._rpc_device_type = supported
 
 			# Turn it into a single RPC component handler if only one is left.
 			if len(self._rpc_device_type) == 1:
