@@ -174,8 +174,6 @@ def test_em1_phase_setting(stack):
 	assert stack.setting(f"/Settings/Devices/shelly_{EM1}_1/1/PhaseSetting") == 2
 
 
-@pytest.mark.xfail(strict=True, reason="shelly_handlers.py:128 _check_rpc_type_supported removes from the "
-	"class-level _rpc_device_type list, so the EM1 device enabled before strips 'PM1' for all later devices")
 def test_pm1(stack):
 	# Enabled after EM1, which is handled by the same handler class.
 	enable(stack, PM1)
