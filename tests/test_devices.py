@@ -24,6 +24,8 @@ FLOOD = "aabbccdd1007"
 RGBCCT = "aabbccdd1008"
 NO_RET = "aabbccdd1009"
 NO_RET_ZERO = "aabbccdd100a"
+RGB_AND_CCT = "aabbccdd100b"
+RGB_AND_LIGHTS = "aabbccdd100c"
 
 DEVICES = {
 	# serial: (mock args, expected channel types)
@@ -39,6 +41,10 @@ DEVICES = {
 	NO_RET: (["--em1-channels", "1", "--no-ret-energy"], ["em1"]),
 	# Same, with a forward counter that is exactly 0.
 	NO_RET_ZERO: (["--em1-channels", "1", "--no-ret-energy", "--energy-wh", "0"], ["em1"]),
+	# Like the Shelly Pro RGBWW PM in profile rgbcct: rgb:0 and cct:0 are separate lights.
+	RGB_AND_CCT: (["--rgb", "--cct"], ["switch", "switch"]),
+	# Same, in profile rgbx2light: rgb:0, light:0 and light:1.
+	RGB_AND_LIGHTS: (["--rgb", "--light-channels", "2"], ["switch", "switch", "switch"]),
 }
 
 
@@ -290,6 +296,39 @@ def test_rgbcct(stack):
 	mock.rpc("RGBCCT.Set", id=0, on=True, mode="rgb")
 	stack.wait_value(name, "/SwitchableOutput/0/Settings/Type", 11)
 	stack.wait_for(lambda: stack.setting(f"/Settings/Devices/shelly_{RGBCCT}_0/0/Type") == 11, "Type setting to follow the device")
+
+
+@pytest.mark.parametrize("serial, output_types", [
+	(RGB_AND_CCT, {0: 11, "cct0": 12}),
+	(RGB_AND_LIGHTS, {0: 2, 1: 2, "rgb0": 11}),
+])
+def test_shared_id(stack, serial, output_types):
+	# Each component gets a service. When they share an id, the later ones are named after their component
+	# and come last, so the indices of the other channels don't change.
+	for index, (channel_id, output_type) in enumerate(output_types.items(), start=1):
+		enable(stack, serial, index)
+		items = stack.wait_service(service_name("switch", serial, channel_id))
+		assert [v for p, v in items.items() if p.endswith("/Settings/Type")] == [output_type]
+		assert stack.setting(f"/Settings/Devices/shelly_{serial}_{channel_id}/ClassAndVrmInstance").startswith("switch:")
+
+
+def test_shared_id_control(stack):
+	rgb = service_name("switch", RGB_AND_CCT)
+	cct = service_name("switch", RGB_AND_CCT, "cct0")
+	enable(stack, RGB_AND_CCT, 1)
+	enable(stack, RGB_AND_CCT, 2)
+	stack.wait_service(rgb)
+	stack.wait_service(cct)
+
+	mock = stack.mocks[RGB_AND_CCT]
+	rgb_status = mock.rpc("RGB.GetStatus", id=0)
+	assert stack.client.set_value(cct, "/SwitchableOutput/0/LightControls", "ai", [0, 0, 60, 0, 4000]) == 0
+	stack.wait_for(lambda: mock.rpc("CCT.GetStatus", id=0)["ct"] == 4000, "mock at 4000K")
+	assert mock.rpc("RGB.GetStatus", id=0) == rgb_status
+	mock.rpc("CCT.Set", id=0, ct=2700)
+	stack.wait_for(lambda: light_controls(stack, cct)[4] == 2700, "cct LightControls to follow the device")
+	mock.rpc("RGB.Set", id=0, rgb=[0, 0, 255])
+	stack.wait_for(lambda: light_controls(stack, rgb)[0] == 240, "rgb LightControls to follow the device")
 
 
 def test_flood(stack):

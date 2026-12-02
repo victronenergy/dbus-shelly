@@ -46,18 +46,18 @@ class ShellyConnectionError(Exception):
 
 class ShellyChannel(object):
 	@classmethod
-	async def create(cls, bus_type, serial, channel_type_id, server, productid=0x0000, productName=None, shellyModel=None, channel_ids=None):
+	async def create(cls, bus_type, serial, channel_type_id, server, productid=0x0000, productName=None, shellyModel=None, channel_ids=None, prefix=''):
 		bus = await MessageBus(bus_type=bus_type).connect()
 		# Everything below runs on this connection. If any of it raises, create() never
 		# returns, so the caller has no channel to stop() and the connection would be
 		# orphaned (on every failed start, which is then retried). Drop it here and
 		# re-raise, so the one success path that returns c is the only one that keeps it.
 		try:
-			c = cls(bus_type, bus, productid, serial, channel_type_id, server, productName, shellyModel, channel_ids)
+			c = cls(bus_type, bus, productid, serial, channel_type_id, server, productName, shellyModel, channel_ids, prefix)
 			c.service = Service(bus, None)
 			c.settings = await wait_for_settings(bus, itemsChanged=c.itemsChanged)
 
-			settings_base = f'/Settings/Devices/shelly_{serial}_{c._channel_id}/'
+			settings_base = f'/Settings/Devices/{c._unique_id}/'
 			# The class prefix only matters as an initial default: EM-capable channels immediately
 			# overwrite it with the selected role (see Shelly_EM_base.init_em), but a digitalinput
 			# channel has no such role to pick, so its class needs to already be correct here.
@@ -73,7 +73,7 @@ class ShellyChannel(object):
 			bus.disconnect()
 			raise
 
-	def __init__(self, bus_type, bus, productid, serial, channel_type_id, connection, productName, shellyModel=None, channel_ids=None):
+	def __init__(self, bus_type, bus, productid, serial, channel_type_id, connection, productName, shellyModel=None, channel_ids=None, prefix=''):
 		self.service = None
 		self.settings = None
 		self.channel_custom_name = ""
@@ -83,6 +83,8 @@ class ShellyChannel(object):
 		self._channel_id = int(channel_type_id.split('_')[1])
 		# All RPC ids aggregated into this channel (e.g. multiple Voltmeter ids sharing one service). Defaults to just the primary id.
 		self._channel_ids = list(channel_ids) if channel_ids else [self._channel_id]
+		# Names the service and settings. The prefix tells apart channels of the same kind and id, e.g. rgb:0 and cct:0.
+		self._unique_id = f'shelly_{serial}_{prefix}{self._channel_id}'
 		self.bus_type = bus_type
 		self.bus = bus
 		self.connection = connection
@@ -91,11 +93,11 @@ class ShellyChannel(object):
 
 	def itemsChanged(self, service, values):
 		# Check if the device instance is changed
-		if not f'/Settings/Devices/shelly_{self._serial}_{self._channel_id}/ClassAndVrmInstance' in values:
+		if not f'/Settings/Devices/{self._unique_id}/ClassAndVrmInstance' in values:
 			return
-		if f'/Settings/Devices/shelly_{self._serial}_{self._channel_id}/ClassAndVrmInstance' in values:
+		if f'/Settings/Devices/{self._unique_id}/ClassAndVrmInstance' in values:
 			try:
-				instance = int(values[f'/Settings/Devices/shelly_{self._serial}_{self._channel_id}/ClassAndVrmInstance'].split(':')[-1])
+				instance = int(values[f'/Settings/Devices/{self._unique_id}/ClassAndVrmInstance'].split(':')[-1])
 				with self.service as s:
 					s['/DeviceInstance'] = instance
 			except:
@@ -452,8 +454,9 @@ class ShellyDevice(object):
 				break
 		# Capability added for which we have a handler
 		channel_id = self._channels[ch]["channel"]._channel_id
+		channel_caps = self._channel_info.get(ch, {}).get("caps", [])
 		for cap in self._capabilities:
-			if cap not in handlers and self._get_channel_handler_class(cap, ch_type, channel_id) is not None:
+			if cap not in handlers and self._get_channel_handler_class(cap, ch_type, channel_id, channel_caps) is not None:
 				cap_changed = True
 				break
 
@@ -549,6 +552,7 @@ class ShellyDevice(object):
 					return cfg["name"]
 			return None
 
+		later_channels = []
 		# Loop over all functional handler kinds and their associated capabilities.
 		for kind, caps in shelly_handlers.get_capabilities_by_kind().items():
 			# Filter out capabilities that are not present on this device.
@@ -572,28 +576,46 @@ class ShellyDevice(object):
 			if shelly_handlers.is_aggregate_handler(relevant_caps[0]):
 				# Collapse all ids of this kind into a single channel/service.
 				index = len(channels)	# The discovery service relies on a unique incremental index for each channel
-				entry = {"type": kind, "name": name_for(relevant_caps, ids[0]), "id": f'{kind}_{ids[0]}', "channel_ids": ids}
+				entry = {"type": kind, "name": name_for(relevant_caps, ids[0]), "id": f'{kind}_{ids[0]}', "channel_ids": ids, "caps": relevant_caps}
 				channels[index] = entry
 			else:
+				# One channel per id and handler class, so separate lights such as rgb:0 and cct:0 get one each,
+				# while e.g. em1:0 and em1data:0 share one.
+				caps_by_channel = {}
 				for cid in ids:
+					for cap in relevant_caps:
+						if cid in ids_by_cap.get(cap, ()):
+							caps_by_channel.setdefault((cid, shelly_handlers.get_handler_class(cap, kind)), []).append(cap)
+				for (cid, _), channel_caps in caps_by_channel.items():
 					index = len(channels)
 					# Create a new entry for this channel in the channels dictionary.
 					# E.g., for a switch with id 0, the entry might be {"type": "switch", "name": "Living Room Switch", "id": "switch_0"}
-					entry = {"type": kind, "name": name_for(relevant_caps, cid), "id": f'{kind}_{cid}'}
+					entry = {"type": kind, "name": name_for(channel_caps, cid), "id": f'{kind}_{cid}', "caps": channel_caps}
+					# A later channel at the same id, e.g. cct:0 next to rgb:0, gets a prefix and goes after all other channels,
+					# so the names and indices of existing services and settings don't change.
+					if any(ch["id"] == entry["id"] for ch in channels.values()):
+						entry["prefix"] = channel_caps[0]
+						later_channels.append(entry)
+						continue
 					# Add the entry to the channels dictionary with the next available index.
 					# Note: The order matters as the discovery service relies on it to index settings.
 					# Order: Switch, em1, em. Add new types at the end of the FUNCTIONAL_HANDLERS list in shelly_handlers.py.
 					channels[index] = entry
+		for entry in later_channels:
+			channels[len(channels)] = entry
 		return channels
 
 	# Secondary handlers (e.g. DevicePower, Temperature on a switch channel or Humidity on a temperature channel) use the channel's id for their component,
 	# so skip them when the device has no such id. E.g. switch:0 with only temperature:100 from a Sensor Add-on.
-	def _get_channel_handler_class(self, cap, ch_type, channel_id):
+	def _get_channel_handler_class(self, cap, ch_type, channel_id, channel_caps):
 		cls = shelly_handlers.get_handler_class(cap, ch_type)
 		if cls is not None and shelly_handlers.get_handler_kind(cap) != ch_type:
 			ids = self._component_ids.get(cap)
 			if ids is not None and channel_id not in ids:
 				return None
+		elif cap not in channel_caps:
+			# Another channel of this kind serves it, e.g. cct:0 next to rgb:0.
+			return None
 		return cls
 
 	async def start(self):
@@ -639,6 +661,7 @@ class ShellyDevice(object):
 			ch_type = self._channel_info[channel]['type']
 			ch_type_id = self._channel_info[channel]['id']
 			channel_ids = self._channel_info[channel].get('channel_ids')
+			channel_caps = self._channel_info[channel]['caps']
 			if ch_type == 'switch':
 				name = "Shelly Switch"
 				id = PRODUCT_ID_SHELLY_SWITCH
@@ -660,12 +683,13 @@ class ShellyDevice(object):
 					server=self._shelly_device.ip_address or self._server,
 					shellyModel=self._shelly_info.get('model', 'Unknown'),
 					channel_ids=channel_ids,
+					prefix=self._channel_info[channel].get('prefix', ''),
 				)
 
 				# Create handlers for the switching OR EM capabilities, plus the secondary handlers
 				cap_ids = {}
 				for cap in self._capabilities:
-					cls = self._get_channel_handler_class(cap, ch_type, ch._channel_id)
+					cls = self._get_channel_handler_class(cap, ch_type, ch._channel_id, channel_caps)
 					if cls is None:
 						continue
 					# Secondary handlers only handle the component with the channel's primary id.
