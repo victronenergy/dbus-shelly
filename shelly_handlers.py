@@ -123,7 +123,7 @@ class ShellyHandler(object):
 		c.service = getattr(shelly_channel, "service", None)
 		c.settings = getattr(shelly_channel, "settings", None)
 		c._serial = getattr(shelly_channel, "_serial", None)
-		c._settings_base = f'/Settings/Devices/shelly_{c._serial}_{c._channel_id}/'
+		c._settings_base = f'/Settings/Devices/{shelly_channel._unique_id}/'
 
 		return c
 
@@ -196,7 +196,7 @@ class ShellyHandler(object):
 			await self.force_update()
 
 	def set_service_name(self, type):
-		self.service.name = f"com.victronenergy.{type}.shelly_{self._serial}_{self._channel_id}"
+		self.service.name = f"com.victronenergy.{type}.{self.sc._unique_id}"
 
 	async def rpc_call(self, method, params, rpc_device_types=[], fun=None):
 		rpc_types = rpc_device_types if rpc_device_types else self._rpc_device_type

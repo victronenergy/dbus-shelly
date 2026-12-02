@@ -27,6 +27,7 @@ CAP_OFFLINE = "aabbccdd2007"
 REMOVE = "aabbccdd2008"
 OFFLINE_DISABLE = "aabbccdd2009"
 OFFLINE_ENABLE = "aabbccdd200a"
+RGB_AND_CCT = "aabbccdd200b"
 
 TWO_SWITCHES = ["--switch-channels", "2"]
 ONE_SWITCH = ["--switch-channels", "1"]
@@ -47,6 +48,7 @@ def setup(s):
 	s.add_mock("remove", REMOVE, *ONE_SWITCH)
 	s.add_mock("offline-disable", OFFLINE_DISABLE, *ONE_SWITCH)
 	s.add_mock("offline-enable", OFFLINE_ENABLE, *TWO_SWITCHES)
+	s.add_mock("rgb-cct", RGB_AND_CCT, "--switch-channels", "0", "--rgb", "--cct")
 
 
 @pytest.fixture(scope="module")
@@ -166,6 +168,26 @@ def test_reconnect_after_reconnect_loop(stack):
 	stack.wait_for(lambda: stack.device(OFFLINE, "Reachable") == 1, f"{OFFLINE} reachable")
 	assert stack.client.set_value(name, "/SwitchableOutput/0/State", "i", 1) == 0
 	stack.wait_for(lambda: mock.rpc("Switch.GetStatus", id=0)["output"] is True, "mock on")
+
+
+def test_reconnect_rgb_and_cct(stack):
+	# After a reconnect, neither the rgb:0 nor the cct:0 channel may claim the other's component, which would restart both.
+	stack.wait_reachable(RGB_AND_CCT)
+	services = [service_name("switch", RGB_AND_CCT, ch) for ch in (0, "cct0")]
+	for i, name in enumerate(services, start=1):
+		stack.set_enabled(RGB_AND_CCT, i, 1)
+		stack.wait_service(name)
+	mock = stack.mocks["rgb-cct"]
+	owner_changes = {name: len(stack.client.owner_changes(name)) for name in services}
+
+	mock.stop()
+	time.sleep(SHORT_OUTAGE)
+	mock.start()
+
+	stack.hold(lambda: all(stack.client.owner_changes(name)[owner_changes[name]:] == [] for name in services),
+		"services to stay registered during the reconnect", 10)
+	for name in services:
+		assert stack.client.get_value(name, "/Connected") == 1
 
 
 # Enabling and disabling channels while a device is offline
