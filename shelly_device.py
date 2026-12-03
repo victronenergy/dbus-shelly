@@ -48,22 +48,30 @@ class ShellyChannel(object):
 	@classmethod
 	async def create(cls, bus_type, serial, channel_type_id, server, productid=0x0000, productName=None, shellyModel=None, channel_ids=None):
 		bus = await MessageBus(bus_type=bus_type).connect()
-		c = cls(bus_type, bus, productid, serial, channel_type_id, server, productName, shellyModel, channel_ids)
-		c.service = Service(bus, None)
-		c.settings = await wait_for_settings(bus, itemsChanged=c.itemsChanged)
+		# Everything below runs on this connection. If any of it raises, create() never
+		# returns, so the caller has no channel to stop() and the connection would be
+		# orphaned (on every failed start, which is then retried). Drop it here and
+		# re-raise, so the one success path that returns c is the only one that keeps it.
+		try:
+			c = cls(bus_type, bus, productid, serial, channel_type_id, server, productName, shellyModel, channel_ids)
+			c.service = Service(bus, None)
+			c.settings = await wait_for_settings(bus, itemsChanged=c.itemsChanged)
 
-		settings_base = f'/Settings/Devices/shelly_{serial}_{c._channel_id}/'
-		# The class prefix only matters as an initial default: EM-capable channels immediately
-		# overwrite it with the selected role (see Shelly_EM_base.init_em), but a digitalinput
-		# channel has no such role to pick, so its class needs to already be correct here.
-		# A humidity channel is registered as a temperature service.
-		device_class = 'temperature' if c._ch_type == 'humidity' else c._ch_type
-		await c.settings.add_settings(
-			Setting(settings_base + 'ClassAndVrmInstance', f'{device_class}:50', alias=f'instance_{c._serial}_{c._channel_id}')
-		)
+			settings_base = f'/Settings/Devices/shelly_{serial}_{c._channel_id}/'
+			# The class prefix only matters as an initial default: EM-capable channels immediately
+			# overwrite it with the selected role (see Shelly_EM_base.init_em), but a digitalinput
+			# channel has no such role to pick, so its class needs to already be correct here.
+			# A humidity channel is registered as a temperature service.
+			device_class = 'temperature' if c._ch_type == 'humidity' else c._ch_type
+			await c.settings.add_settings(
+				Setting(settings_base + 'ClassAndVrmInstance', f'{device_class}:50', alias=f'instance_{c._serial}_{c._channel_id}')
+			)
 
-		await c.ainit()
-		return c
+			await c.ainit()
+			return c
+		except BaseException:
+			bus.disconnect()
+			raise
 
 	def __init__(self, bus_type, bus, productid, serial, channel_type_id, connection, productName, shellyModel=None, channel_ids=None):
 		self.service = None
@@ -121,8 +129,22 @@ class ShellyChannel(object):
 		return True
 
 	async def stop(self):
-		await self.service.close()
-		self.service = None
+		# close() unexports the objects and releases the well-known name, but a released
+		# name is not a closed connection; the connection this channel was created on (see
+		# create()) has to be dropped too, or it leaks. Channels are stopped on every
+		# disable, role change and device teardown, so a leak here accumulates for the
+		# lifetime of the driver. Drop the connection in finally so a failing close() can't
+		# skip it. A channel whose start failed before a handler claimed the service name
+		# was never registered on the bus: there is nothing to close and close() would
+		# raise, so only close a service that was actually registered.
+		try:
+			if self.service is not None and self.service.name is not None:
+				await self.service.close()
+		finally:
+			self.service = None
+			if self.bus is not None:
+				self.bus.disconnect()
+				self.bus = None
 
 	# Reinitialize the callbacks without restarting the service.
 	async def reinit(self, rpc_callback, restart):
