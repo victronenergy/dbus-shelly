@@ -922,6 +922,9 @@ class ShellyHandler_RGBW(ShellyHandler_switch_base, ThrottledUpdaterMixin):
 			pass
 
 	def on_channel_type_changed(self, channel, value):
+		# On init, keep the color and brightness of the device.
+		if not self._init_done:
+			return
 		if value == OutputType.RGB:
 			# Set white channel to 0 when switching to RGB
 			item = self.service.get_item(f'/SwitchableOutput/{self._channel_id}/LightControls')
