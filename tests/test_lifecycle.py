@@ -260,8 +260,6 @@ def test_capability_change_within_reconnect_loop(stack):
 	stack.hold(lambda: not stack.client.has_name(services[0]), "new em1 channel to stay disabled", 2)
 
 
-@pytest.mark.xfail(strict=True, reason="shelly_device.py _reinit_channel_and_handlers only compares capability "
-	"types, so a lost switch:1 keeps its service; its refresh then raises TypeError on a None status")
 def test_channel_count_change_within_reconnect_loop(stack):
 	# Same capabilities (Switch), but one channel less.
 	enable_all(stack, CH_COUNT, 2)

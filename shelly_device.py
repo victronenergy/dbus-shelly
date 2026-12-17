@@ -452,6 +452,11 @@ class ShellyDevice(object):
 			if cap not in self._capabilities:
 				cap_changed = True
 				break
+		# Component removed, e.g. switch:1 when the device comes back with only switch:0
+		for cap, ids in self._channels[ch]["cap_ids"].items():
+			if cap in self._component_ids and not self._component_ids[cap].issuperset(ids):
+				cap_changed = True
+				break
 		# Capability added for which we have a handler
 		channel_id = self._channels[ch]["channel"]._channel_id
 		channel_caps = self._channel_info.get(ch, {}).get("caps", [])
