@@ -34,6 +34,7 @@ class MockShellyDevice:
 		devicepower=False,
 		ret_energy=True,
 		energy_wh=12345.0,
+		get_components=True,
 	):
 		self.name = device_name
 		self.channel_name = channel_name
@@ -74,6 +75,8 @@ class MockShellyDevice:
 		self.ret_energy_wh = 2345.0
 		# Some devices (e.g. the Shelly Ogemray smart relay 25A) have no returned energy counter at all.
 		self.ret_energy = ret_energy
+		# Older firmware (e.g. 1.0.3) has no Shelly.GetComponents.
+		self.get_components = get_components
 
 		# Dimmable / color outputs, keyed by RPC component key (e.g. "light:0").
 		self._lights = {}
@@ -204,6 +207,7 @@ class MockShellyDevice:
 		return {
 			"device": {"name": self.name, "profile": "switch"},
 			"sys": {"device": {"name": self.name}},
+			**{c["key"]: c["config"] for c in self.shelly_get_components({})["components"]},
 		}
 
 	def shelly_get_components(self, params):
@@ -745,7 +749,7 @@ async def handle_rpc(device, frame, *, verbose=False):
 		resp = _json_response(device.shelly_get_config(), request_id)
 		resp["src"] = f"shelly-{device.mac}"
 		return resp
-	if method == "Shelly.GetComponents":
+	if method == "Shelly.GetComponents" and device.get_components:
 		resp = _json_response(device.shelly_get_components(params), request_id)
 		resp["src"] = f"shelly-{device.mac}"
 		return resp
@@ -1027,6 +1031,7 @@ def parse_args():
 	parser.add_argument("--humidity-ids", default="", help="Comma-separated Humidity component ids, e.g. 100 for a DHT22 on a Sensor Add-on")
 	parser.add_argument("--devicepower", action="store_true", help="Add a DevicePower component (battery-powered device)")
 	parser.add_argument("--no-ret-energy", action="store_true", help="Leave out the returned energy counters, like a device that has none")
+	parser.add_argument("--no-get-components", action="store_true", help="Leave out Shelly.GetComponents, like older firmware")
 	parser.add_argument("--energy-wh", type=float, default=12345.0, help="Forward energy counter of the EM, EM1 and PM1 components")
 	parser.add_argument("--notify-interval", type=float, default=5)
 	parser.add_argument("--verbose", action="store_true")
@@ -1061,6 +1066,7 @@ async def main():
 		devicepower=args.devicepower,
 		ret_energy=not args.no_ret_energy,
 		energy_wh=args.energy_wh,
+		get_components=not args.no_get_components,
 	)
 
 	app = web.Application()

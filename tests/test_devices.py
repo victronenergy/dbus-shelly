@@ -26,6 +26,7 @@ NO_RET = "aabbccdd1009"
 NO_RET_ZERO = "aabbccdd100a"
 RGB_AND_CCT = "aabbccdd100b"
 RGB_AND_LIGHTS = "aabbccdd100c"
+NO_GET_COMPONENTS = "aabbccdd100d"
 
 DEVICES = {
 	# serial: (mock args, expected channel types)
@@ -45,6 +46,8 @@ DEVICES = {
 	RGB_AND_CCT: (["--rgb", "--cct"], ["switch", "switch"]),
 	# Same, in profile rgbx2light: rgb:0, light:0 and light:1.
 	RGB_AND_LIGHTS: (["--rgb", "--light-channels", "2"], ["switch", "switch", "switch"]),
+	# Older firmware without Shelly.GetComponents.
+	NO_GET_COMPONENTS: (["--switch-channels", "2", "--no-get-components"], ["switch", "switch"]),
 }
 
 
