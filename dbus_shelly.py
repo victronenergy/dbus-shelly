@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 
-VERSION = '2.22'
+VERSION = '2.23'
 
 import sys
 import os
