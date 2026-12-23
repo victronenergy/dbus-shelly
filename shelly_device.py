@@ -514,6 +514,10 @@ class ShellyDevice(object):
 		while True:
 			resp = await self.rpc_call("Shelly.GetComponents", {"offset": offset, "include": ["config"]})
 			if resp is None:
+				if offset == 0:
+					# Older firmware (e.g. 1.0.3) has no Shelly.GetComponents.
+					config = await self.rpc_call("Shelly.GetConfig") or {}
+					components = [{"key": key, "config": cfg} for key, cfg in config.items()]
 				break
 			batch = resp.get("components", [])
 			components.extend(batch)
